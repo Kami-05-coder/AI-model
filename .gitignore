@@ -1,0 +1,8 @@
+.env
+fish.env
+*.env
+!.env.example
+memory.json
+__pycache__/
+*.pyc
+.vscode/
