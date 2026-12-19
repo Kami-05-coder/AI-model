@@ -5,6 +5,7 @@ from collections import defaultdict, deque
 from datetime import date
 import hashlib
 import hmac
+import httpx
 import os
 import time
 from pathlib import Path
@@ -93,7 +94,7 @@ def _read_memory_stats() -> dict[str, Any]:
     return {"facts": [], "recent_turns_count": 0, "exists": True}
 
 
-app = FastAPI(title="Multi-Character AI Studio UI", version="6.0.0")
+app = FastAPI(title="Multi-Character AI Studio UI", version="6.2.0")
 
 
 @app.get("/sprites/{file_path:path}")
@@ -146,6 +147,8 @@ FREE_DAILY_MESSAGES = max(1, int(os.getenv("FREE_DAILY_MESSAGES", "25")))
 RATE_LIMIT_PER_MIN = max(1, int(os.getenv("RATE_LIMIT_PER_MIN", "12")))
 PRO_CHECKOUT_URL = os.getenv("PRO_CHECKOUT_URL", "").strip()
 PRO_ACCESS_CODE = os.getenv("PRO_ACCESS_CODE", "").strip()
+GUMROAD_PRODUCT_ID = os.getenv("GUMROAD_PRODUCT_ID", "").strip()
+GUMROAD_PRODUCT_PERMALINK = os.getenv("GUMROAD_PRODUCT_PERMALINK", "").strip()
 
 # Isolated per-session chat histories: session_id -> {character_id -> list[Content]}
 chat_histories: dict[str, dict[str, list[types.Content]]] = {}
@@ -333,7 +336,7 @@ def _render_studio_html() -> str:
       <div>
         <div class="flex items-center gap-2 flex-wrap">
           <h1 id="brandTitle" class="font-bold text-base sm:text-lg text-white">MARIN // STUDIO</h1>
-          <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white/10 border border-white/15">v6.0 • 3D</span>
+          <span class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-white/10 border border-white/15">v6.2 • 3D</span>
           <span id="healthBadge" class="text-[11px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-white/10">CHECKING...</span>
         </div>
         <p class="text-xs text-slate-400 hidden sm:block">Model: <span class="font-mono text-slate-200">{PRIMARY_MODEL}</span> • Fallback: <span class="font-mono text-slate-300">{fallback_label}</span></p>
@@ -816,24 +819,108 @@ def _render_studio_html() -> str:
   <script type="module">
     import * as THREE from 'three';
     import {{ GLTFLoader }} from 'three/addons/loaders/GLTFLoader.js';
+    import {{ OrbitControls }} from 'three/addons/controls/OrbitControls.js';
     import {{ VRMLoaderPlugin, VRMUtils }} from '@pixiv/three-vrm';
 
-    let renderer, scene, camera, currentVrm = null, clock = new THREE.Clock();
-    let audioAnalyser = null, audioData = null;
+    let renderer, scene, camera, controls, currentVrm = null, clock = new THREE.Clock();
+    let audioCtx = null, audioAnalyser = null, audioData = null;
+    let resizeObs = null;
+    const connectedAudioEls = new WeakSet();
+
+    function getStageSize(canvas) {{
+      const parent = canvas.parentElement;
+      const w = Math.max(240, (parent && parent.clientWidth) || canvas.clientWidth || 360);
+      const h = Math.max(300, (parent && parent.clientHeight) || canvas.clientHeight || 460);
+      return {{ w, h }};
+    }}
+
+    function resizeRenderer() {{
+      const canvas = document.getElementById('vrmCanvas');
+      if (!canvas || !renderer || !camera) return;
+      const {{ w, h }} = getStageSize(canvas);
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }}
 
     function initScene() {{
       const canvas = document.getElementById('vrmCanvas');
       if (!canvas || renderer) return;
-      renderer = new THREE.WebGLRenderer({{ canvas, alpha: true, antialias: true }});
+      const {{ w, h }} = getStageSize(canvas);
+      renderer = new THREE.WebGLRenderer({{ canvas, alpha: true, antialias: true, powerPreference: 'high-performance' }});
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      renderer.setSize(canvas.clientWidth || 360, canvas.clientHeight || 450, false);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.setSize(w, h, false);
+
       scene = new THREE.Scene();
-      camera = new THREE.PerspectiveCamera(28, (canvas.clientWidth || 360) / (canvas.clientHeight || 450), 0.1, 20);
-      camera.position.set(0, 1.38, 1.9);
-      const dir = new THREE.DirectionalLight(0xffffff, 1.3);
-      dir.position.set(1, 2, 2);
-      scene.add(dir, new THREE.AmbientLight(0xffffff, 0.85));
+      camera = new THREE.PerspectiveCamera(28, w / h, 0.05, 30);
+      camera.position.set(0, 1.38, 1.65);
+
+      const key = new THREE.DirectionalLight(0xfff5f8, 1.35);
+      key.position.set(1.2, 2.2, 2.4);
+      const rim = new THREE.DirectionalLight(0x9bd7ff, 0.65);
+      rim.position.set(-1.5, 1.8, -1.8);
+      const hemi = new THREE.HemisphereLight(0xffffff, 0x3b3f5c, 0.9);
+      scene.add(key, rim, hemi);
+
+      controls = new OrbitControls(camera, canvas);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.08;
+      controls.enablePan = false;
+      controls.minDistance = 0.65;
+      controls.maxDistance = 4.2;
+      controls.target.set(0, 1.25, 0);
+      controls.update();
+
+      if (typeof ResizeObserver !== 'undefined' && canvas.parentElement) {{
+        resizeObs = new ResizeObserver(() => resizeRenderer());
+        resizeObs.observe(canvas.parentElement);
+      }}
+      window.addEventListener('resize', resizeRenderer);
       animate();
+    }}
+
+    function applyRelaxedPose(vrm) {{
+      if (!vrm || !vrm.humanoid) return;
+      try {{
+        const getBone = (name) => vrm.humanoid.getNormalizedBoneNode(name);
+        const lUpper = getBone('leftUpperArm');
+        const rUpper = getBone('rightUpperArm');
+        const lLower = getBone('leftLowerArm');
+        const rLower = getBone('rightLowerArm');
+        const spine = getBone('spine');
+        if (lUpper) lUpper.rotation.z = -1.18;
+        if (rUpper) rUpper.rotation.z = 1.18;
+        if (lLower) lLower.rotation.y = 0.25;
+        if (rLower) rLower.rotation.y = -0.25;
+        if (spine) spine.rotation.x = 0.03;
+      }} catch (_) {{}}
+    }}
+
+    function frameCameraToVrm(vrm) {{
+      if (!camera || !controls || !vrm) return;
+      try {{
+        const head = vrm.humanoid?.getNormalizedBoneNode('head');
+        const pos = new THREE.Vector3();
+        if (head) {{
+          head.getWorldPosition(pos);
+          const targetY = Math.max(0.9, pos.y - 0.08);
+          controls.target.set(0, targetY, 0);
+          camera.position.set(0, pos.y + 0.04, 1.48);
+        }} else {{
+          const box = new THREE.Box3().setFromObject(vrm.scene);
+          const size = box.getSize(new THREE.Vector3());
+          const center = box.getCenter(new THREE.Vector3());
+          controls.target.set(0, center.y + size.y * 0.18, 0);
+          camera.position.set(0, center.y + size.y * 0.24, Math.max(1.2, size.y * 1.15));
+        }}
+        controls.update();
+      }} catch (_) {{}}
+    }}
+
+    function setExpr(em, name, val) {{
+      if (!em || typeof em.setValue !== 'function') return;
+      try {{ em.setValue(name, val); }} catch (_) {{}}
     }}
 
     const VRM_MOOD_MAP = {{
@@ -845,59 +932,104 @@ def _render_studio_html() -> str:
     window.setVrmMood = (mood) => {{
       if (!currentVrm || !currentVrm.expressionManager) return;
       const em = currentVrm.expressionManager;
-      ['happy','angry','sad','surprised','relaxed','neutral'].forEach(k => em.setValue(k, 0));
+      ['happy','angry','sad','surprised','relaxed','neutral'].forEach(k => setExpr(em, k, 0));
       const target = VRM_MOOD_MAP[(mood || 'happy').toLowerCase()] || 'neutral';
-      em.setValue(target, 0.9);
+      setExpr(em, target, 0.85);
+    }};
+
+    window.attachVrmAudio = (audioEl) => {{
+      if (!audioEl || connectedAudioEls.has(audioEl)) return;
+      try {{
+        const Ctx = window.AudioContext || window.webkitAudioContext;
+        if (!Ctx) return;
+        audioCtx = audioCtx || new Ctx();
+        if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {{}});
+        const src = audioCtx.createMediaElementSource(audioEl);
+        audioAnalyser = audioCtx.createAnalyser();
+        audioAnalyser.fftSize = 256;
+        audioData = new Uint8Array(audioAnalyser.frequencyBinCount);
+        src.connect(audioAnalyser);
+        audioAnalyser.connect(audioCtx.destination);
+        connectedAudioEls.add(audioEl);
+      }} catch (_) {{}}
     }};
 
     window.loadVrmFromUrl = (url, label = '') => {{
+      const canvas = document.getElementById('vrmCanvas');
+      const status = document.getElementById('vrmStatus');
       if (!url) {{
-        document.getElementById('vrmCanvas').classList.add('hidden');
-        document.getElementById('vrmStatus').textContent = '2D fallback';
+        canvas?.classList.add('hidden');
+        document.getElementById('spriteImg')?.classList.remove('hidden');
+        if (status) status.textContent = '2D fallback';
         return;
       }}
+      canvas?.classList.remove('hidden');
       initScene();
+      resizeRenderer();
       const loader = new GLTFLoader();
       loader.register((parser) => new VRMLoaderPlugin(parser));
-      document.getElementById('vrmStatus').textContent = 'Loading 3D...';
-      loader.load(url, (gltf) => {{
-        if (currentVrm) {{ scene.remove(currentVrm.scene); VRMUtils.deepDispose(currentVrm.scene); }}
-        currentVrm = gltf.userData.vrm;
-        if (currentVrm.scene) {{
-          currentVrm.scene.rotation.y = Math.PI;
+      if (status) status.textContent = 'Loading 3D...';
+      loader.load(
+        url,
+        (gltf) => {{
+          const vrm = gltf.userData.vrm;
+          if (!vrm) {{
+            if (status) status.textContent = 'Invalid VRM file';
+            return;
+          }}
+          if (currentVrm) {{
+            scene.remove(currentVrm.scene);
+            VRMUtils.deepDispose(currentVrm.scene);
+          }}
+          try {{ VRMUtils.removeUnnecessaryVertices(gltf.scene); }} catch (_) {{}}
+          try {{ VRMUtils.combineSkeletons(gltf.scene); }} catch (_) {{}}
+          // Automatically rotate VRM 0.x to face camera without turning VRM 1.0 backwards!
+          try {{ VRMUtils.rotateVRM0(vrm); }} catch (_) {{}}
+          currentVrm = vrm;
           scene.add(currentVrm.scene);
+          applyRelaxedPose(currentVrm);
+          currentVrm.scene.updateMatrixWorld(true);
+          frameCameraToVrm(currentVrm);
+          canvas?.classList.remove('hidden');
+          document.getElementById('spriteImg')?.classList.add('hidden');
+          document.getElementById('fallbackSvg')?.classList.add('hidden');
+          if (status) status.textContent = label || '3D VRM live (drag to rotate)';
+          window.setVrmMood(document.getElementById('stateLabel')?.textContent || 'happy');
+        }},
+        (prog) => {{
+          if (status && prog && prog.total > 0) {{
+            const pct = Math.min(99, Math.round((prog.loaded / prog.total) * 100));
+            status.textContent = `Loading 3D (${{pct}}%)...`;
+          }}
+        }},
+        (err) => {{
+          console.error('VRM load error:', err);
+          if (status) status.textContent = '3D load failed (check console)';
+          canvas?.classList.add('hidden');
+          document.getElementById('spriteImg')?.classList.remove('hidden');
         }}
-        document.getElementById('vrmCanvas').classList.remove('hidden');
-        document.getElementById('spriteImg').classList.add('hidden');
-        document.getElementById('fallbackSvg').classList.add('hidden');
-        document.getElementById('vrmStatus').textContent = label || '3D VRM live';
-        window.setVrmMood(document.getElementById('stateLabel').textContent);
-      }}, undefined, () => {{
-        document.getElementById('vrmStatus').textContent = '3D load failed';
-      }});
+      );
     }};
 
     function animate() {{
       requestAnimationFrame(animate);
-      const dt = clock.getDelta();
+      const dt = Math.min(clock.getDelta(), 0.05);
       const t = clock.elapsedTime;
+      if (controls) controls.update();
       if (currentVrm) {{
-        // Auto blinking
         if (currentVrm.expressionManager) {{
-          const blink = (t % 4.2) > 4.08 ? 1 : 0;
-          currentVrm.expressionManager.setValue('blink', blink);
-          // Simple audio lip sync when TTS audio is playing
+          const blink = (t % 4.4) > 4.26 ? 1 : 0;
+          setExpr(currentVrm.expressionManager, 'blink', blink);
           let mouth = 0;
           if (audioAnalyser && audioData) {{
             audioAnalyser.getByteFrequencyData(audioData);
             const avg = audioData.reduce((a, b) => a + b, 0) / audioData.length;
-            mouth = Math.min(1, avg / 90);
+            mouth = Math.min(1, avg / 75);
           }}
-          currentVrm.expressionManager.setValue('aa', mouth);
+          setExpr(currentVrm.expressionManager, 'aa', mouth);
         }}
-        // Gentle idle breathing sway
         if (currentVrm.scene) {{
-          currentVrm.scene.position.y = Math.sin(t * 1.4) * 0.008;
+          currentVrm.scene.position.y = Math.sin(t * 1.45) * 0.006;
         }}
         currentVrm.update(dt);
       }}
@@ -915,15 +1047,48 @@ def _render_studio_html() -> str:
 </html>"""
 
 
+async def _verify_gumroad_license(license_key: str) -> tuple[bool, str]:
+    """Verify a unique Gumroad license key without revealing internal details."""
+    if not (GUMROAD_PRODUCT_ID or GUMROAD_PRODUCT_PERMALINK):
+        return False, "Gumroad license verification is not configured yet."
+    payload: dict[str, str] = {
+        "license_key": license_key.strip(),
+        "increment_uses_count": "false",
+    }
+    if GUMROAD_PRODUCT_ID:
+        payload["product_id"] = GUMROAD_PRODUCT_ID
+    else:
+        payload["product_permalink"] = GUMROAD_PRODUCT_PERMALINK
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.post("https://api.gumroad.com/v2/licenses/verify", data=payload)
+        if resp.status_code != 200:
+            return False, "Invalid license key."
+        data = resp.json()
+        if not data.get("success"):
+            return False, "Invalid license key."
+        purchase = data.get("purchase") or {}
+        if purchase.get("refunded") or purchase.get("chargebacked"):
+            return False, "This license key has been refunded or revoked."
+        if purchase.get("subscription_cancelled_at") or purchase.get("subscription_failed_at"):
+            return False, "This subscription is no longer active."
+        return True, "ok"
+    except Exception:
+        return False, "Could not reach license server. Please try again."
+
+
 @app.get("/api/health")
 def health_check():
+    gumroad_ready = bool(GUMROAD_PRODUCT_ID or GUMROAD_PRODUCT_PERMALINK)
     return {
         "ok": True,
-        "version": "6.0.0",
+        "version": "6.2.0",
         "public_mode": PUBLIC_MODE,
         "free_daily_messages": FREE_DAILY_MESSAGES,
         "rate_limit_per_min": RATE_LIMIT_PER_MIN,
-        "billing_configured": bool(PRO_CHECKOUT_URL or PRO_ACCESS_CODE),
+        "billing_configured": bool(PRO_CHECKOUT_URL or PRO_ACCESS_CODE or gumroad_ready),
+        "gumroad_configured": gumroad_ready,
+        "friend_code_configured": bool(PRO_ACCESS_CODE),
         "primary_model": PRIMARY_MODEL,
         "fallback_models": FALLBACK_MODELS,
         "api_key_configured": bool(os.getenv("GEMINI_API_KEY", "").strip()),
@@ -933,13 +1098,27 @@ def health_check():
 
 @app.post("/api/unlock")
 async def unlock_pro(req: UnlockRequest):
+    code = req.code.strip()
+    if not code:
+        raise HTTPException(status_code=400, detail="Please enter a license key or friend code.")
+    sid = (req.session_id or "default").strip()[:100]
+
+    # 1) Keep private friend code working alongside unique Gumroad license keys
+    if PRO_ACCESS_CODE and hmac.compare_digest(code, PRO_ACCESS_CODE):
+        _unlocked_sessions.add(sid)
+        return {"ok": True, "tier": "friend", "remaining_today": 9999}
+
+    # 2) Verify unique Gumroad license keys for paying customers
+    if GUMROAD_PRODUCT_ID or GUMROAD_PRODUCT_PERMALINK:
+        valid, msg = await _verify_gumroad_license(code)
+        if valid:
+            _unlocked_sessions.add(sid)
+            return {"ok": True, "tier": "pro", "remaining_today": 9999}
+        raise HTTPException(status_code=403, detail=msg)
+
     if not PRO_ACCESS_CODE:
         raise HTTPException(status_code=503, detail="Supporter access codes are not configured yet.")
-    if not hmac.compare_digest(req.code.strip(), PRO_ACCESS_CODE):
-        raise HTTPException(status_code=403, detail="Invalid access code.")
-    sid = (req.session_id or "default").strip()[:100]
-    _unlocked_sessions.add(sid)
-    return {"ok": True, "remaining_today": 9999}
+    raise HTTPException(status_code=403, detail="Invalid code or license key.")
 
 
 @app.get("/api/characters")
