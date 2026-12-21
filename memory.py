@@ -59,7 +59,7 @@ def save_turn(
     reply_text: str,
     mood: str = "happy",
     vibe: str = "anime_casual",
-    character_id: str = "marin",
+    character_id: str = "model_1",
     path: Path = MEMORY_FILE,
 ) -> dict:
     data = load_memory(path)

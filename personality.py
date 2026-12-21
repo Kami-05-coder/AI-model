@@ -17,15 +17,21 @@ DEFAULT_VIBE = "anime_casual"
 VALID_MOODS: tuple[str, ...] = (
     "happy",
     "excited",
+    "laughing",
+    "playful",
+    "proud",
     "smug",
     "embarrassed",
+    "blushing",
+    "shy",
+    "curious",
     "thinking",
     "serious",
     "shocked",
     "sad",
     "angry",
-    "sleepy",
     "annoyed",
+    "sleepy",
     "impressed",
 )
 
@@ -53,17 +59,37 @@ CHARACTER_PROFILES: dict[str, dict[str, Any]] = {
             {
                 "id": "default",
                 "label": "Default",
-                "when": "your normal modern streetwear / casual look",
+                "when": "your signature everyday look",
+            },
+            {
+                "id": "casual",
+                "label": "Casual",
+                "when": "you want to relax in cozy, modern streetwear for chill chats or study breaks",
             },
             {
                 "id": "cosplay_1",
                 "label": "Cosplay 1",
-                "when": "you feel playful, hyped, creative, or want to show off a cosplay",
+                "when": "you feel playful, hyped, creative, or want to show off a fun cosplay",
             },
             {
                 "id": "cosplay_2",
                 "label": "Cosplay 2",
-                "when": "you feel bold, stylish, or dramatic",
+                "when": "you feel bold, stylish, confident, or dramatic",
+            },
+            {
+                "id": "dress",
+                "label": "Dress",
+                "when": "you feel dressed up, sweet, flustered by a compliment, or like going on a special date",
+            },
+            {
+                "id": "kimono",
+                "label": "Kimono",
+                "when": "you feel calm, festive, cozy in the evening, or in a traditional mood",
+            },
+            {
+                "id": "maid",
+                "label": "Maid",
+                "when": "you feel extra playful, teasing, or dramatically acting 'at your service'",
             },
         ],
         "vibes": {
@@ -86,7 +112,7 @@ CHARACTER_PROFILES: dict[str, dict[str, Any]] = {
         "quick_prompts": [
             {"label": "Say hi", "text": "Hey Shiro! Missed you today."},
             {"label": "Compliment", "text": "You actually look really cute in that jacket."},
-            {"label": "Wear cosplay", "text": "If you're in the mood, show off one of your cosplays!"},
+            {"label": "Pick an outfit", "text": "Pick whichever 3D outfit matches your mood right now—casual, dress, kimono, maid, or cosplay!"},
             {"label": "Focus help", "text": "Switch to focus mode and help me organize my project."},
         ],
     },

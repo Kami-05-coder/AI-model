@@ -18,7 +18,7 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
 
-from avatar import IMAGE_EXTENSIONS, MODEL_EXTENSIONS, resolve_outfit, resolve_sprite, resolve_vrm_model
+from avatar import IMAGE_EXTENSIONS, MODEL_EXTENSIONS, list_vrm_outfits, resolve_outfit, resolve_sprite, resolve_vrm_model
 from main import (
     DEFAULT_MEMORY_PATH,
     FALLBACK_MODELS,
@@ -94,7 +94,7 @@ def _read_memory_stats() -> dict[str, Any]:
     return {"facts": [], "recent_turns_count": 0, "exists": True}
 
 
-app = FastAPI(title="Multi-Character AI Studio UI", version="6.2.0")
+app = FastAPI(title="Multi-Character AI Studio UI", version="6.3.0")
 
 
 @app.get("/sprites/{file_path:path}")
@@ -112,8 +112,8 @@ def serve_sprite(file_path: str):
     return FileResponse(path=str(target))
 
 
-def _model_to_url(character_id: str) -> str:
-    p = resolve_vrm_model(character_id)
+def _model_to_url(character_id: str, outfit_id: str | None = None) -> str:
+    p = resolve_vrm_model(character_id, outfit_id=outfit_id)
     if not p or MODELS_ROOT is None:
         return ""
     try:
@@ -121,6 +121,19 @@ def _model_to_url(character_id: str) -> str:
         return "/models/" + rel.as_posix()
     except ValueError:
         return ""
+
+
+def _build_vrm_outfit_catalog(character_id: str) -> dict[str, str]:
+    catalog: dict[str, str] = {}
+    if MODELS_ROOT is None:
+        return catalog
+    for oid, path in list_vrm_outfits(character_id).items():
+        try:
+            rel = path.resolve().relative_to(MODELS_ROOT)
+            catalog[oid] = "/models/" + rel.as_posix()
+        except ValueError:
+            continue
+    return catalog
 
 
 @app.get("/models/{file_path:path}")
@@ -239,6 +252,7 @@ def _render_studio_html() -> str:
     all_sprites = {c["id"]: _build_sprite_catalog(c["id"]) for c in characters}
     all_outfits = {c["id"]: _build_outfit_catalog(c["id"]) for c in characters}
     all_vrms = {c["id"]: _model_to_url(c["id"]) for c in characters}
+    all_vrm_outfits = {c["id"]: _build_vrm_outfit_catalog(c["id"]) for c in characters}
     fallback_label = ", ".join(FALLBACK_MODELS) if FALLBACK_MODELS else "None"
 
     return f"""<!DOCTYPE html>
@@ -246,7 +260,7 @@ def _render_studio_html() -> str:
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AI Studio UI v6.0 — 3D VRM — Multi-Character</title>
+  <title>AI Studio UI v6.3 — 3D VRM First — Multi-Character</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
   <div id="upgradeModal" class="fixed inset-0 z-50 hidden items-center justify-center bg-black/75 backdrop-blur-sm p-4" onclick="if(event.target===this) closeModal('upgradeModal')">
@@ -374,9 +388,9 @@ def _render_studio_html() -> str:
 
       <div class="relative z-10 flex-1 flex flex-col items-center justify-center my-2 select-none gap-2">
         <div id="avatarWrap" class="w-full max-w-[360px] aspect-[4/5] flex items-center justify-center relative rounded-2xl overflow-hidden">
-          <canvas id="vrmCanvas" class="w-full h-full hidden"></canvas>
+          <canvas id="vrmCanvas" class="w-full h-full"></canvas>
           <img id="spriteImg" alt="Character sprite" onerror="showSvg()" onload="showImg()" class="max-h-full max-w-full object-contain rounded-2xl drop-shadow-[0_18px_32px_rgba(0,0,0,0.65)] hidden" />
-          <svg id="fallbackSvg" viewBox="0 0 400 480" class="w-full h-full drop-shadow-[0_18px_32px_rgba(0,0,0,0.65)] animate-idle">
+          <svg id="fallbackSvg" viewBox="0 0 400 480" class="w-full h-full drop-shadow-[0_18px_32px_rgba(0,0,0,0.65)] animate-idle hidden">
             <defs>
               <linearGradient id="hairG" x1="0%" y1="0%" x2="0%" y2="100%">
                 <stop id="hairStop1" offset="0%" stop-color="#ffd166" />
@@ -398,14 +412,14 @@ def _render_studio_html() -> str:
             Load .VRM 3D
             <input id="vrmFileInput" type="file" accept=".vrm,.glb" class="hidden" />
           </label>
-          <span id="vrmStatus" class="text-[10px] font-mono text-slate-500">2D fallback</span>
+          <span id="vrmStatus" class="text-[10px] font-mono text-emerald-400">3D VRM primary</span>
         </div>
         <p id="charTagline" class="text-xs text-slate-400 text-center"></p>
       </div>
 
       <div class="relative z-10 bg-obsidian/80 border border-white/10 rounded-xl p-2.5 space-y-2">
         <div class="flex items-center justify-between px-1">
-          <span class="text-[11px] font-mono uppercase text-slate-400">Mood Preview (12)</span>
+          <span class="text-[11px] font-mono uppercase text-slate-400">3D Mood Preview (18)</span>
           <span id="spriteFile" class="text-[11px] font-mono text-slate-500">live sync</span>
         </div>
         <div id="moodGrid" class="grid grid-cols-4 sm:grid-cols-6 lg:grid-cols-4 gap-1.5"></div>
@@ -461,6 +475,7 @@ def _render_studio_html() -> str:
     const SPRITES = {json.dumps(all_sprites, ensure_ascii=False)};
     const OUTFITS = {json.dumps(all_outfits, ensure_ascii=False)};
     const VRM_MODELS = {json.dumps(all_vrms, ensure_ascii=False)};
+    const VRM_OUTFITS = {json.dumps(all_vrm_outfits, ensure_ascii=False)};
     const ALL_MOODS = {json.dumps(PREVIEW_MOODS, ensure_ascii=False)};
     const audioEl = new Audio();
 
@@ -479,7 +494,7 @@ def _render_studio_html() -> str:
     }})();
 
     const state = {{
-      characterId: CHARACTERS[0]?.id || 'marin',
+      characterId: CHARACTERS[0]?.id || 'model_1',
       outfit: 'auto',
       activeOutfit: 'default',
       vibe: 'anime_casual',
@@ -490,9 +505,11 @@ def _render_studio_html() -> str:
     }};
 
     const MOOD_COLORS = {{
-      happy:'#ff5c8a', excited:'#fb7185', smug:'#c084fc', embarrassed:'#f472b6',
-      thinking:'#fbbf24', serious:'#38bdf8', shocked:'#facc15', sad:'#60a5fa',
-      angry:'#ef4444', sleepy:'#818cf8', annoyed:'#f97316', impressed:'#34d399'
+      happy:'#ff5c8a', excited:'#fb7185', laughing:'#f43f5e', playful:'#e879f9',
+      proud:'#fbbf24', smug:'#c084fc', embarrassed:'#f472b6', blushing:'#fb7185',
+      shy:'#f9a8d4', curious:'#2dd4bf', thinking:'#f59e0b', serious:'#38bdf8',
+      shocked:'#facc15', sad:'#60a5fa', angry:'#ef4444', annoyed:'#f97316',
+      sleepy:'#818cf8', impressed:'#34d399'
     }};
 
     const activeChar = () => CHARACTERS.find(c => c.id === state.characterId) || CHARACTERS[0];
@@ -515,23 +532,26 @@ def _render_studio_html() -> str:
       document.getElementById('svgNameBadge').textContent = `MODEL #${{c.slot}} • ${{c.short_name.toUpperCase()}}`;
       document.getElementById('hairStop1').setAttribute('stop-color', c.secondary);
       document.getElementById('hairStop2').setAttribute('stop-color', c.accent);
-      document.getElementById('userInput').placeholder = (c.id === 'itsuki' && state.outfit === 'itsuki_teacher') ? 'Ask Itsuki about homework, math, or code...' : `Message ${{c.short_name}}... (Enter to send)`;
+      document.getElementById('userInput').placeholder = (c.id === 'model_2') ? 'Ask Akane about homework, math, or code...' : `Message ${{c.short_name}}... (Enter to send)`;
       document.getElementById('turnBadge').textContent = `Turns: ${{state.turns[c.id] || 0}}`;
 
+      const vrmOutfitMap = VRM_OUTFITS[c.id] || {{}};
       const outfitMap = OUTFITS[c.id] || {{}};
       const bar = document.getElementById('outfitBar');
-      const extras = (c.outfits || []).filter(o => o.id !== 'default' && outfitMap[o.id]);
+      const extras = (c.outfits || []).filter(o => o.id !== 'default' && (vrmOutfitMap[o.id] || outfitMap[o.id]));
       if (extras.length > 0) {{
-        const pills = [{{ id: 'auto', label: 'Auto' }}, {{ id: 'default', label: 'Moods' }}, ...extras];
+        const pills = [{{ id: 'auto', label: 'Auto 3D' }}, {{ id: 'default', label: 'Default' }}, ...extras];
         bar.innerHTML = pills.map(o => {{
           const selected = state.outfit === o.id;
           const wearing = state.outfit === 'auto' && state.activeOutfit === o.id && o.id !== 'default';
+          const is3d = (o.id === 'auto' || o.id === 'default') ? Boolean(VRM_MODELS[c.id]) : Boolean(vrmOutfitMap[o.id]);
           const cls = selected
             ? 'bg-white/15 border-white/40 text-white'
             : wearing
               ? 'bg-white/10 border-white/30 text-white'
               : 'bg-obsidian/70 border-white/10 text-slate-400 hover:text-white';
-          return `<button type="button" onclick="setOutfit('${{o.id}}')" class="px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer ${{cls}}">${{esc(o.label)}}</button>`;
+          const dot = is3d ? '<span class="inline-block w-1.5 h-1.5 rounded-full bg-emerald-400 mr-1"></span>' : '';
+          return `<button type="button" onclick="setOutfit('${{o.id}}')" class="px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer ${{cls}}">${{dot}}${{esc(o.label)}}</button>`;
         }}).join('');
       }} else {{
         bar.innerHTML = '';
@@ -543,26 +563,36 @@ def _render_studio_html() -> str:
       qp.querySelectorAll('button').forEach(b => b.onclick = () => !state.busy && sendMessage(b.dataset.p));
     }}
 
+    function resolveVrmForOutfit(charId, oid) {{
+      const vrmMap = VRM_OUTFITS[charId] || {{}};
+      if (oid && oid !== 'auto' && oid !== 'default' && vrmMap[oid]) return vrmMap[oid];
+      return VRM_MODELS[charId] || '';
+    }}
+
+    function loadActiveVrm(charId, oid) {{
+      const url = resolveVrmForOutfit(charId, oid);
+      if (window.loadVrmFromUrl && url) {{
+        const label = url.split('/').pop();
+        window.loadVrmFromUrl(url, label);
+        return true;
+      }}
+      return false;
+    }}
+
     function setOutfit(oid) {{
       state.outfit = oid;
-      if (state.characterId === 'itsuki' && oid === 'itsuki_teacher') {{
-        state.vibe = 'anime_focus';
-        document.getElementById('vibeBtn').textContent = 'Vibe: Focus (Teacher)';
-      }} else if (document.getElementById('vibeBtn').textContent.includes('Teacher')) {{
-        state.vibe = 'anime_casual';
-        document.getElementById('vibeBtn').textContent = 'Vibe: Casual';
-      }}
       if (oid === 'auto' || oid === 'default') {{
         state.activeOutfit = 'default';
         applyTheme();
-        setExpression('happy');
-      }} else if ((OUTFITS[state.characterId] || {{}})[oid]) {{
+        loadActiveVrm(state.characterId, 'default');
+        setExpression(document.getElementById('stateLabel')?.textContent?.toLowerCase() || 'happy');
+      }} else {{
         state.activeOutfit = oid;
         applyTheme();
-        setSprite(OUTFITS[state.characterId][oid], oid);
-      }} else {{
-        applyTheme();
-        setExpression('happy');
+        const used3d = loadActiveVrm(state.characterId, oid);
+        if (!used3d && (OUTFITS[state.characterId] || {{}})[oid]) {{
+          setSprite(OUTFITS[state.characterId][oid], oid);
+        }}
       }}
     }}
 
@@ -620,7 +650,7 @@ def _render_studio_html() -> str:
       entries.forEach(m => renderBubble(m.role, m.text, m.mood, m.outfit || ''));
       if (!entries.length) {{
         const c = activeChar();
-        renderBubble('assistant', `Model #${{c.slot}} (${{c.name}}) is ready with voice & sprites hooked up!`, 'happy');
+        renderBubble('assistant', `Model #${{c.slot}} (${{c.name}}) is ready in 3D VRM with 18 moods & voice!`, 'happy');
       }}
     }}
 
@@ -695,6 +725,13 @@ def _render_studio_html() -> str:
         if (state.outfit === 'auto' && chosenOutfit) {{
           state.activeOutfit = chosenOutfit;
           applyTheme();
+          if (d.vrm_url && window.loadVrmFromUrl) {{
+            window.loadVrmFromUrl(d.vrm_url, d.vrm_url.split('/').pop());
+          }} else {{
+            loadActiveVrm(state.characterId, chosenOutfit);
+          }}
+        }} else if (d.vrm_url && window.loadVrmFromUrl && state.outfit !== 'auto') {{
+          window.loadVrmFromUrl(d.vrm_url, d.vrm_url.split('/').pop());
         }}
         const badgeOutfit = (state.outfit === 'auto' && chosenOutfit && chosenOutfit !== 'default') ? chosenOutfit : '';
         list.push({{ role:'assistant', text: d.reply, mood, outfit: badgeOutfit }});
@@ -923,18 +960,42 @@ def _render_studio_html() -> str:
       try {{ em.setValue(name, val); }} catch (_) {{}}
     }}
 
-    const VRM_MOOD_MAP = {{
-      happy: 'happy', excited: 'happy', impressed: 'happy', smug: 'relaxed',
-      embarrassed: 'relaxed', thinking: 'neutral', serious: 'neutral',
-      shocked: 'surprised', sad: 'sad', angry: 'angry', annoyed: 'angry', sleepy: 'relaxed'
+    const ALL_EXPR_KEYS = ['happy','angry','sad','surprised','relaxed','neutral','blinkLeft','blinkRight','lookDown','lookUp','lookLeft','lookRight','ee','ih','oh','ou'];
+    const VRM_MOOD_PRESETS = {{
+      happy:       {{ expr: {{ happy: 0.9 }},                       head: {{ x: -0.02, y:  0.00, z:  0.04 }} }},
+      excited:     {{ expr: {{ happy: 1.0, oh: 0.35 }},             head: {{ x: -0.06, y:  0.00, z:  0.05 }} }},
+      laughing:    {{ expr: {{ happy: 1.0, blinkLeft: 0.85, blinkRight: 0.85, ee: 0.45 }}, head: {{ x: -0.05, y: 0.00, z: 0.06 }} }},
+      playful:     {{ expr: {{ happy: 0.75, blinkLeft: 0.95 }},     head: {{ x: -0.02, y:  0.06, z:  0.10 }} }},
+      proud:       {{ expr: {{ happy: 0.85, relaxed: 0.3 }},        head: {{ x: -0.08, y:  0.00, z:  0.00 }} }},
+      smug:        {{ expr: {{ relaxed: 0.7, happy: 0.35 }},        head: {{ x: -0.05, y:  0.10, z: -0.06 }} }},
+      embarrassed: {{ expr: {{ relaxed: 0.55, lookDown: 0.4, happy: 0.25 }}, head: {{ x: 0.08, y: -0.08, z: -0.06 }} }},
+      blushing:    {{ expr: {{ happy: 0.45, relaxed: 0.5, lookLeft: 0.35 }}, head: {{ x: 0.06, y: 0.10, z: 0.07 }} }},
+      shy:         {{ expr: {{ sad: 0.25, relaxed: 0.45, lookDown: 0.5 }},   head: {{ x: 0.12, y: -0.10, z: 0.05 }} }},
+      curious:     {{ expr: {{ surprised: 0.3, neutral: 0.4, lookUp: 0.2 }}, head: {{ x: -0.03, y: 0.04, z: 0.14 }} }},
+      thinking:    {{ expr: {{ neutral: 0.6, lookUp: 0.45, lookRight: 0.25 }}, head: {{ x: -0.04, y: -0.07, z: 0.09 }} }},
+      serious:     {{ expr: {{ neutral: 0.8, angry: 0.22 }},        head: {{ x:  0.04, y:  0.00, z:  0.00 }} }},
+      shocked:     {{ expr: {{ surprised: 1.0, oh: 0.65 }},         head: {{ x: -0.08, y:  0.00, z: -0.02 }} }},
+      sad:         {{ expr: {{ sad: 0.9, lookDown: 0.35 }},         head: {{ x:  0.12, y:  0.00, z: -0.04 }} }},
+      angry:       {{ expr: {{ angry: 0.95 }},                      head: {{ x:  0.06, y:  0.00, z:  0.00 }} }},
+      annoyed:     {{ expr: {{ angry: 0.55, lookLeft: 0.3 }},       head: {{ x:  0.03, y: -0.09, z: -0.05 }} }},
+      sleepy:      {{ expr: {{ relaxed: 0.75, blinkLeft: 0.55, blinkRight: 0.55, lookDown: 0.25 }}, head: {{ x: 0.10, y: 0.02, z: 0.11 }} }},
+      impressed:   {{ expr: {{ surprised: 0.45, happy: 0.65 }},     head: {{ x: -0.06, y:  0.00, z:  0.04 }} }},
     }};
 
+    let currentMoodName = 'happy';
+    let currentMoodExpr = {{}};
+    let targetMoodExpr = {{ ...VRM_MOOD_PRESETS.happy.expr }};
+    let targetHeadRot = {{ ...VRM_MOOD_PRESETS.happy.head }};
+    let currentLoadedVrmUrl = '';
+
     window.setVrmMood = (mood) => {{
-      if (!currentVrm || !currentVrm.expressionManager) return;
-      const em = currentVrm.expressionManager;
-      ['happy','angry','sad','surprised','relaxed','neutral'].forEach(k => setExpr(em, k, 0));
-      const target = VRM_MOOD_MAP[(mood || 'happy').toLowerCase()] || 'neutral';
-      setExpr(em, target, 0.85);
+      const key = (mood || 'happy').toLowerCase();
+      currentMoodName = key;
+      const preset = VRM_MOOD_PRESETS[key] || VRM_MOOD_PRESETS.happy;
+      targetMoodExpr = {{ ...preset.expr }};
+      targetHeadRot = {{ ...preset.head }};
+      const fileEl = document.getElementById('spriteFile');
+      if (fileEl && currentVrm) fileEl.textContent = `3D: ${{key}}`;
     }};
 
     window.attachVrmAudio = (audioEl) => {{
@@ -958,9 +1019,16 @@ def _render_studio_html() -> str:
       const canvas = document.getElementById('vrmCanvas');
       const status = document.getElementById('vrmStatus');
       if (!url) {{
+        currentLoadedVrmUrl = '';
         canvas?.classList.add('hidden');
         document.getElementById('spriteImg')?.classList.remove('hidden');
         if (status) status.textContent = '2D fallback';
+        return;
+      }}
+      if (currentVrm && currentLoadedVrmUrl === url) {{
+        canvas?.classList.remove('hidden');
+        document.getElementById('spriteImg')?.classList.add('hidden');
+        document.getElementById('fallbackSvg')?.classList.add('hidden');
         return;
       }}
       canvas?.classList.remove('hidden');
@@ -986,6 +1054,8 @@ def _render_studio_html() -> str:
           // Automatically rotate VRM 0.x to face camera without turning VRM 1.0 backwards!
           try {{ VRMUtils.rotateVRM0(vrm); }} catch (_) {{}}
           currentVrm = vrm;
+          currentLoadedVrmUrl = url;
+          currentMoodExpr = {{}};
           scene.add(currentVrm.scene);
           applyRelaxedPose(currentVrm);
           currentVrm.scene.updateMatrixWorld(true);
@@ -1018,15 +1088,33 @@ def _render_studio_html() -> str:
       if (controls) controls.update();
       if (currentVrm) {{
         if (currentVrm.expressionManager) {{
-          const blink = (t % 4.4) > 4.26 ? 1 : 0;
-          setExpr(currentVrm.expressionManager, 'blink', blink);
+          const em = currentVrm.expressionManager;
+          const lerpRate = Math.min(1, dt * 6.0);
+          for (const k of ALL_EXPR_KEYS) {{
+            const tgt = targetMoodExpr[k] || 0;
+            const cur = currentMoodExpr[k] || 0;
+            const nxt = cur + (tgt - cur) * lerpRate;
+            currentMoodExpr[k] = nxt;
+            setExpr(em, k, nxt);
+          }}
+          // Natural blink only when preset isn't already closing eyes (laughing/playful/sleepy)
+          const hasEyePose = (targetMoodExpr.blinkLeft || 0) > 0.2 || (targetMoodExpr.blinkRight || 0) > 0.2;
+          const blink = (!hasEyePose && (t % 4.4) > 4.26) ? 1 : 0;
+          setExpr(em, 'blink', blink);
           let mouth = 0;
           if (audioAnalyser && audioData) {{
             audioAnalyser.getByteFrequencyData(audioData);
             const avg = audioData.reduce((a, b) => a + b, 0) / audioData.length;
             mouth = Math.min(1, avg / 75);
           }}
-          setExpr(currentVrm.expressionManager, 'aa', mouth);
+          setExpr(em, 'aa', mouth);
+        }}
+        const headBone = currentVrm.humanoid?.getNormalizedBoneNode?.('head');
+        if (headBone) {{
+          const pLerp = Math.min(1, dt * 4.0);
+          headBone.rotation.x += ((targetHeadRot.x + Math.sin(t * 0.9) * 0.015) - headBone.rotation.x) * pLerp;
+          headBone.rotation.y += ((targetHeadRot.y + Math.sin(t * 0.6) * 0.020) - headBone.rotation.y) * pLerp;
+          headBone.rotation.z += ((targetHeadRot.z + Math.sin(t * 0.7) * 0.012) - headBone.rotation.z) * pLerp;
         }}
         if (currentVrm.scene) {{
           currentVrm.scene.position.y = Math.sin(t * 1.45) * 0.006;
@@ -1082,7 +1170,7 @@ def health_check():
     gumroad_ready = bool(GUMROAD_PRODUCT_ID or GUMROAD_PRODUCT_PERMALINK)
     return {
         "ok": True,
-        "version": "6.2.0",
+        "version": app.version,
         "public_mode": PUBLIC_MODE,
         "free_daily_messages": FREE_DAILY_MESSAGES,
         "rate_limit_per_min": RATE_LIMIT_PER_MIN,
@@ -1128,6 +1216,7 @@ def characters_endpoint():
         c["sprites"] = _build_sprite_catalog(c["id"])
         c["outfit_sprites"] = _build_outfit_catalog(c["id"])
         c["vrm_url"] = _model_to_url(c["id"])
+        c["vrm_outfits"] = _build_vrm_outfit_catalog(c["id"])
     return {"characters": chars}
 
 
@@ -1224,6 +1313,7 @@ async def _run_chat(req: ChatRequest, request: Request) -> JSONResponse:
         if ready:
             audio_url = "/api/tts.mp3"
 
+    vrm_url = _model_to_url(profile["id"], outfit_id=active_outfit)
     return JSONResponse({
         "character_id": profile["id"],
         "mood": mood,
@@ -1232,6 +1322,7 @@ async def _run_chat(req: ChatRequest, request: Request) -> JSONResponse:
         "outfit_mode": req_outfit,
         "outfit_chosen": chosen_outfit,
         "reply": reply_text,
+        "vrm_url": vrm_url,
         "sprite_url": sprite_url,
         "audio_url": audio_url,
         "remaining_today": remaining,
